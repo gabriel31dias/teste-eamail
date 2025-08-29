@@ -1,0 +1,127 @@
+version: '3.8'
+
+services:
+  # PostgreSQL Database
+  postgres:
+    image: postgres:15-alpine
+    container_name: email_postgres
+    environment:
+      POSTGRES_DB: emailsystem
+      POSTGRES_USER: emailuser
+      POSTGRES_PASSWORD: emailpass123
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./init.sql:/docker-entrypoint-initdb.d/init.sql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U emailuser -d emailsystem"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    networks:
+      - email_network
+
+  # Redis
+  redis:
+    image: redis:7-alpine
+    container_name: email_redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    command: redis-server --appendonly yes
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+    networks:
+      - email_network
+
+  # API Service
+  api:
+    build: 
+      context: .
+      dockerfile: Dockerfile
+    container_name: email_api
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      DATABASE_URL: postgresql://emailuser:emailpass123@postgres:5432/emailsystem
+      REDIS_URL: redis://redis:6379
+      MAX_CONCURRENT_JOBS: 50
+      RATE_LIMIT_PER_MINUTE: 1000
+      # Add your email provider credentials here
+      AWS_SES_ACCESS_KEY: ${AWS_SES_ACCESS_KEY}
+      AWS_SES_SECRET_KEY: ${AWS_SES_SECRET_KEY}
+      AWS_SES_REGION: ${AWS_SES_REGION}
+      SENDGRID_API_KEY: ${SENDGRID_API_KEY}
+      FROM_EMAIL: ${FROM_EMAIL}
+      TRACKING_URL: http://localhost:3000
+    ports:
+      - "3000:3000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./logs:/app/logs
+    restart: unless-stopped
+    networks:
+      - email_network
+
+  # Worker Service
+  worker:
+    build: 
+      context: .
+      dockerfile: Dockerfile.worker
+    container_name: email_worker
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgresql://emailuser:emailpass123@postgres:5432/emailsystem
+      REDIS_URL: redis://redis:6379
+      MAX_CONCURRENT_JOBS: 100
+      # Email provider credentials
+      AWS_SES_ACCESS_KEY: ${AWS_SES_ACCESS_KEY}
+      AWS_SES_SECRET_KEY: ${AWS_SES_SECRET_KEY}
+      AWS_SES_REGION: ${AWS_SES_REGION}
+      SENDGRID_API_KEY: ${SENDGRID_API_KEY}
+      FROM_EMAIL: ${FROM_EMAIL}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - ./logs:/app/logs
+    restart: unless-stopped
+    deploy:
+      replicas: 2  # Scale workers horizontally
+    networks:
+      - email_network
+
+  # Nginx Load Balancer (Optional)
+  nginx:
+    image: nginx:alpine
+    container_name: email_nginx
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./ssl:/etc/nginx/ssl:ro
+    depends_on:
+      - api
+    restart: unless-stopped
+    networks:
+      - email_network
+
+volumes:
+  postgres_data:
+  redis_data:
+
+networks:
+  email_network:
+    driver: bridge
